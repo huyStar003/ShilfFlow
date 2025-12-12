@@ -1,0 +1,129 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function: Kiểm tra user đã đăng nhập
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    // Helper function: Lấy role của user hiện tại
+    function getUserRole() {
+      let userDoc = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return userDoc != null && userDoc.data.role != null ? userDoc.data.role : 'employee';
+    }
+    
+    // Helper function: Kiểm tra có phải admin không
+    function isAdmin() {
+      return isSignedIn() && getUserRole() == 'admin';
+    }
+    
+    // Helper function: Kiểm tra có phải employee không
+    function isEmployee() {
+      return isSignedIn() && getUserRole() == 'employee';
+    }
+    
+    // ============================================
+    // USERS COLLECTION
+    // ============================================
+    match /users/{userId} {
+      // Admin có toàn quyền
+      allow delete: if isAdmin();
+
+      // Người dùng chỉ được tạo hồ sơ của chính mình
+      allow create: if isSignedIn() && request.auth.uid == userId;
+
+      // Chỉ admin hoặc chính chủ được đọc/sửa hồ sơ
+      allow get, update: if isSignedIn() && (isAdmin() || request.auth.uid == userId);
+
+      // Hạn chế liệt kê danh sách user cho admin để tránh lộ dữ liệu
+      allow list: if isSignedIn() && isAdmin();
+    }
+    
+    // ============================================
+    // PRODUCT_COUNTS COLLECTION
+    // ============================================
+    match /product_counts/{documentId} {
+      // Cho phép tất cả user đã đăng nhập đọc dữ liệu
+      // (User phải có document trong users collection - được tạo khi đăng ký)
+      allow read: if isSignedIn();
+      
+      // Admin: Có thể xóa (nếu cần)
+      allow delete: if isAdmin();
+      
+      // Không cho phép client-side ghi vào product_counts
+      // Chỉ server-side (Python script với Admin SDK) mới được ghi
+      allow create, update: if false;
+    }
+    
+    // ============================================
+    // SHIFTS COLLECTION
+    // ============================================
+    match /shifts/{shiftId} {
+      // User có thể đọc ca làm việc:
+      // - Ca được gán cho mình (assignedUserId)
+      // - Ca do mình tạo (userId)
+      // - Admin có thể đọc tất cả
+      allow read: if isSignedIn() && (
+        request.auth.uid == resource.data.assignedUserId ||
+        request.auth.uid == resource.data.userId || 
+        isAdmin()
+      );
+      
+      // User có thể tạo ca làm việc
+      // Admin có thể gán cho nhân viên khác (assignedUserId)
+      allow create: if isSignedIn() && (
+        request.auth.uid == request.resource.data.userId &&
+        (request.resource.data.assignedUserId == request.auth.uid || isAdmin())
+      );
+      
+      // User có thể cập nhật ca làm việc của chính mình
+      // Người được gán ca có thể check-in/check-out (update checkInTime, checkOutTime, status)
+      // Admin có thể cập nhật tất cả
+      allow update: if isSignedIn() && (
+        request.auth.uid == resource.data.userId || 
+        request.auth.uid == resource.data.assignedUserId ||
+        isAdmin()
+      );
+      
+      // User có thể xóa ca làm việc của chính mình
+      // Admin có thể xóa tất cả
+      allow delete: if isSignedIn() && (
+        request.auth.uid == resource.data.userId || 
+        isAdmin()
+      );
+    }
+    
+    // ============================================
+    // SHIFT_SWAP_REQUESTS COLLECTION
+    // ============================================
+    match /shiftSwapRequests/{requestId} {
+      // User có thể đọc yêu cầu đổi ca:
+      // - Yêu cầu do mình gửi (fromUserId)
+      // - Yêu cầu gửi cho mình (toUserId)
+      // - Admin có thể đọc tất cả
+      allow read: if isSignedIn() && (
+        request.auth.uid == resource.data.fromUserId ||
+        request.auth.uid == resource.data.toUserId ||
+        isAdmin()
+      );
+      
+      // User có thể tạo yêu cầu đổi ca cho ca được gán cho mình
+      allow create: if isSignedIn() && request.auth.uid == request.resource.data.fromUserId;
+      
+      // Chỉ admin có thể duyệt/từ chối yêu cầu
+      allow update: if isSignedIn() && isAdmin();
+      
+      // Không cho phép xóa yêu cầu (chỉ admin có thể xóa nếu cần)
+      allow delete: if isSignedIn() && isAdmin();
+    }
+    
+    // ============================================
+    // DEFAULT: Từ chối tất cả các truy cập khác
+    // ============================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
